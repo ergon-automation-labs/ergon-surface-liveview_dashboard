@@ -53,97 +53,12 @@ if [[ $remote_ref == "refs/heads/main" ]]; then
   mix credo --strict 2>/dev/null || true
 
   echo ""
-  echo "📦 Building OTP release..."
-  MIX_ENV=prod mix release --overwrite || {
-    echo "❌ Release build failed - push aborted"
-    exit 1
-  }
-
-  # Now that the build is done, the release directory should hold the version we
-  # just built and nothing else. `mix release --overwrite` rewrites the current
-  # version but never removes older ones, so without this every past version
-  # rides along and the tarball below grows without bound.
-  #
-  # Order matters: run this BEFORE the tar and AFTER the build. Before the build
-  # it would keep the version being replaced, the build would add the new one,
-  # and the artifact would carry two copies — the assertion below would fail on
-  # every version bump.
-  echo ""
-  echo "🧹 Pruning stale release artifacts (so this build ships one app copy, not every past one)..."
-  ./scripts/prune_release_artifacts.sh --build-tree --apply || \
-    echo "⚠️  build-tree prune skipped — the assertion below will catch a stale artifact"
-
-  echo ""
-  echo "🚀 Publishing release to GitHub..."
-  RELEASE_NAME="bot_army_dashboard_liveview"
-  VERSION=$(cat _build/prod/rel/"$RELEASE_NAME"/releases/start_erl.data 2>/dev/null | awk '{print $2}')
-  if [ -z "$VERSION" ]; then
-    echo "❌ Could not read release version"
-    exit 1
-  fi
-  echo "Version: $VERSION"
-
-  tar -czf "$RELEASE_NAME-$VERSION.tar.gz" -C _build/prod/rel "$RELEASE_NAME"/ || {
-    echo "❌ Failed to create tarball"
-    exit 1
-  }
-  echo "✓ Tarball created: $RELEASE_NAME-$VERSION.tar.gz"
-
-  # The artifact should carry exactly one copy of the app. If it carries more,
-  # the prune above stopped working (or someone built without it) and this
-  # release would ship every previous version of the app inside it. Fail here,
-  # before publishing, while the fix is one command.
-  COPIES=$(tar -tzf "$RELEASE_NAME-$VERSION.tar.gz" \
-    | sed -n "s|^$RELEASE_NAME/lib/\($RELEASE_NAME-[0-9.]*\)/.*$|\1|p" \
-    | sort -u | wc -l | tr -d ' ')
-  if [ "$COPIES" != "1" ]; then
-    echo "❌ the tarball carries $COPIES copies of $RELEASE_NAME — expected 1."
-    echo "   Stale release dirs are back. Fix with:"
-    echo "     scripts/prune_release_artifacts.sh --build-tree --apply"
-    echo "   then re-run the push (nothing has been published)."
-    exit 1
-  fi
-  echo "✓ Tarball carries exactly one copy of the app"
-
-  ASSET="$RELEASE_NAME-$VERSION.tar.gz"
-
-  if ! gh release create "v$VERSION" "$ASSET" \
-    --repo "$REPO" \
-    --title "Release v$VERSION" \
-    --notes "Phoenix LiveView surface bot_army_dashboard_liveview v$VERSION. Deployed by Jenkins." \
-    --draft=false; then
-    # "Already exists" is not the same as "published". A release whose asset
-    # upload failed is a release with no tarball, and the salt state resolves the
-    # version from `gh release list` and downloads that asset *by name*: it would
-    # find the new version, fail to download it, and leave the old version live
-    # while this hook printed a tick. Upload the asset explicitly, clobbering, so
-    # a half-created release is repaired rather than mistaken for a finished one.
-    if ! gh release upload "v$VERSION" "$ASSET" --repo "$REPO" --clobber; then
-      echo "❌ Could not publish v$VERSION: release create and asset upload both failed"
-      exit 1
-    fi
-    echo "ℹ️  v$VERSION already existed — its tarball is in place"
-  fi
-
-  # Prove it rather than announce it: the deploy downloads this exact asset name,
-  # so the asset's presence is what "published" means.
-  if ! gh release view "v$VERSION" --repo "$REPO" --json assets --jq '.assets[].name' \
-    | grep -qx "$ASSET"; then
-    echo "❌ v$VERSION has no $ASSET asset — a deploy would silently stay on the old version"
-    exit 1
-  fi
-  echo "✓ Release published to GitHub: v$VERSION (tarball verified present)"
-
-  # Published is the trigger for housekeeping: GitHub holds the durable artifact
-  # now, so the local archives of past versions have no job left. Local only —
-  # published releases are never touched.
-  echo ""
-  echo "🧹 Pruning local release archives..."
-  ./scripts/prune_release_artifacts.sh --archives --apply || \
-    echo "⚠️  archive prune skipped — carrying on (old tarballs left at the repo root)"
-
-  echo ""
-  echo "✅ All checks passed, release built and published!"
+  # Publishing happens *after* the push, in `make push` (publish-after-push).
+  # A pre-push hook cannot create the release for the commit it is about to
+  # send: `gh release create --target <sha>` refuses a sha the remote does not
+  # have yet (HTTP 422), and omitting the target tags the previous commit
+  # instead. So the hook validates; the target publishes.
+  echo "✅ All checks passed"
   echo "📤 Proceeding with push..."
 else
   echo "ℹ️  Pushing to feature branch - skipping validation"
